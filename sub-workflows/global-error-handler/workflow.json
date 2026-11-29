@@ -1,0 +1,175 @@
+{
+  "name": "Global Error Handler",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "nodes": [
+    {
+      "id": "err-trigger-1",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [220, 300],
+      "parameters": {}
+    },
+    {
+      "id": "err-code-2",
+      "name": "Format Error Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "parameters": {
+        "jsCode": "const items = $input.all();\nreturn items.map(({ json }) => {\n  const execution = json.execution || {};\n  const workflow = json.workflow || {};\n  const error = execution.error || json.error || {};\n  const message = String(error.message || 'Unknown workflow error').slice(0, 500);\n  const rawStack = String(error.stack || '');\n  const sanitizedStack = rawStack\n    .replace(/Bearer\\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')\n    .replace(/(sk-|sk_live_|sk_test_|xoxb-|ghp_)[A-Za-z0-9_-]+/g, '[REDACTED]')\n    .slice(0, 800);\n  const isCritical = /timeout|401|403|500|502|503|database|payment|stripe/i.test(message);\n  return {\n    json: {\n      workflowId: workflow.id || 'unknown',\n      workflowName: workflow.name || 'Unnamed Workflow',\n      executionId: execution.id || 'manual',\n      executionUrl: execution.url || '',\n      lastNode: execution.lastNodeExecuted || 'unknown',\n      severity: isCritical ? 'critical' : 'warning',\n      message,\n      sanitizedStack,\n      timestamp: new Date().toISOString()\n    }\n  };\n});"
+      }
+    },
+    {
+      "id": "err-if-3",
+      "name": "Is Critical Severity?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [700, 300],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-critical",
+              "leftValue": "={{ $json.severity }}",
+              "rightValue": "critical",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "err-slack-4",
+      "name": "Send Slack Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [960, 180],
+      "credentials": {
+        "slackApi": {
+          "name": "Slack Ops Bot"
+        }
+      },
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#ops-alerts"
+        },
+        "text": "={{ `[${$json.severity.toUpperCase()}] n8n Failure in *${$json.workflowName}*\\n*Node:* ${$json.lastNode}\\n*Execution:* ${$json.executionId}\\n*Error:* ${$json.message}\\n*Time:* ${$json.timestamp}` }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      }
+    },
+    {
+      "id": "err-discord-5",
+      "name": "Send Discord Fallback",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 340],
+      "continueOnFail": true,
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.DISCORD_ERROR_WEBHOOK_URL}}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content: `[${$json.severity.toUpperCase()}] ${$json.workflowName} (${$json.lastNode}): ${$json.message}` }) }}"
+      }
+    },
+    {
+      "id": "err-email-6",
+      "name": "Send Email Alert",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [960, 500],
+      "credentials": {
+        "smtp": {
+          "name": "SMTP Ops Alerts"
+        }
+      },
+      "parameters": {
+        "fromEmail": "={{$env.OPS_ALERT_EMAIL}}",
+        "toEmail": "={{$env.OPS_ALERT_EMAIL}}",
+        "subject": "={{ `[n8n CRITICAL] ${$json.workflowName} failed at ${$json.lastNode}` }}",
+        "emailFormat": "text",
+        "text": "={{ `Workflow: ${$json.workflowName}\\nExecution: ${$json.executionId}\\nNode: ${$json.lastNode}\\nError: ${$json.message}\\nStack: ${$json.sanitizedStack}\\nTimestamp: ${$json.timestamp}` }}"
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Format Error Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error Context": {
+      "main": [
+        [
+          {
+            "node": "Is Critical Severity?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Critical Severity?": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Alert",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send Email Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Slack Alert",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send Discord Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "tags": [
+    {
+      "name": "sub-workflow"
+    },
+    {
+      "name": "observability"
+    }
+  ]
+}

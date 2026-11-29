@@ -1,0 +1,25 @@
+{
+  "name": "n8n-production-workflows",
+  "version": "1.0.0",
+  "description": "Enterprise-grade, version-controlled library of modular n8n workflows with CI/CD validation, secret scrubbing, and API sync.",
+  "type": "module",
+  "scripts": {
+    "validate": "node scripts/validate-workflows.js --strict",
+    "scrub": "node scripts/scrub-credentials.js --all --write",
+    "scrub:check": "node scripts/scrub-credentials.js --all --check",
+    "sync": "node scripts/sync-to-n8n.js",
+    "test": "node --test tests/scripts.test.js"
+  },
+  "keywords": [
+    "n8n",
+    "automation",
+    "workflows",
+    "devops",
+    "ci-cd",
+    "webhooks"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

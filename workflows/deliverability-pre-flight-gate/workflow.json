@@ -1,0 +1,282 @@
+{
+  "name": "Deliverability Pre-Flight Gate",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "Global Error Handler",
+    "saveManualExecutions": true
+  },
+  "nodes": [
+    {
+      "id": "dlv-wh-1",
+      "name": "Campaign Launch Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 320],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "deliverability-gate",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "dlv-val-2",
+      "name": "Validate & Sanitize Campaign",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 320],
+      "parameters": {
+        "jsCode": "const raw = $input.first()?.json?.body ?? $input.first()?.json ?? {};\nconst domain = String(raw.sendingDomain || '').trim().toLowerCase();\nconst campaignId = String(raw.campaignId || '').trim();\nconst subject = String(raw.subject || '').trim();\nconst body = String(raw.body || '').trim();\nconst selector = raw.dkimSelector ? String(raw.dkimSelector).trim() : undefined;\nconst errors = [];\nif (!domain || !domain.includes('.')) errors.push('Valid sendingDomain is required');\nif (!campaignId) errors.push('campaignId is required');\nif (!subject) errors.push('subject is required');\nif (!body) errors.push('body is required');\nreturn [{\n  json: {\n    isValid: errors.length === 0,\n    errors,\n    campaign: { campaignId, domain, subject, body, selector }\n  }\n}];"
+      }
+    },
+    {
+      "id": "dlv-if-3",
+      "name": "Is Campaign Request Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 320],
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "id": "dlv-valid",
+              "leftValue": "={{ $json.isValid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "dlv-resp-400",
+      "name": "Respond 400 Invalid Request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [920, 500],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, errors: $json.errors }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "dlv-audit-4",
+      "name": "Call Mailcheck Ops API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 220],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ `${$env.MAILCHECK_API_URL || 'http://localhost:8000'}/audit` }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ domain: $json.campaign.domain, selector: $json.campaign.selector, subject: $json.campaign.subject, body: $json.campaign.body, check_dnsbl: true }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      }
+    },
+    {
+      "id": "dlv-gate-5",
+      "name": "Score >= 80?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1160, 220],
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "id": "score-threshold",
+              "leftValue": "={{ $json.overall_score }}",
+              "rightValue": 80,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "dlv-launch-6",
+      "name": "Trigger Outbound Campaign",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1420, 120],
+      "credentials": {
+        "httpBearerAuth": {
+          "name": "Outbound Sequencer Bearer"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "={{ `${$env.OUTBOUND_SEQUENCER_URL}/campaigns/${$('Validate & Sanitize Campaign').item.json.campaign.campaignId}/launch` }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpBearerAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ approvedScore: $json.overall_score, grade: $json.grade }) }}"
+      }
+    },
+    {
+      "id": "dlv-resp-200",
+      "name": "Respond 200 Campaign Approved",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1680, 120],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, approved: true, score: $('Call Mailcheck Ops API').item.json.overall_score, grade: $('Call Mailcheck Ops API').item.json.grade }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "dlv-notify-7",
+      "name": "Alert Blocked Campaign",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [1420, 340],
+      "parameters": {
+        "source": "database",
+        "workflowId": "Reusable Notifier",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "channel": "both",
+            "severity": "warning",
+            "title": "={{ `Campaign Blocked: ${$('Validate & Sanitize Campaign').item.json.campaign.domain} (Score ${$json.overall_score}/100)` }}",
+            "message": "={{ `Grade ${$json.grade}. Top fixes: ${($json.fixes || []).slice(0, 3).map(f => f.title).join('; ') || 'Check copy triggers'}` }}"
+          }
+        }
+      }
+    },
+    {
+      "id": "dlv-resp-422",
+      "name": "Respond 422 Deliverability Blocked",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1680, 340],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, approved: false, score: $('Call Mailcheck Ops API').item.json.overall_score, grade: $('Call Mailcheck Ops API').item.json.grade, fixes: $('Call Mailcheck Ops API').item.json.fixes }) }}",
+        "options": {
+          "responseCode": 422
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Campaign Launch Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate & Sanitize Campaign",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Sanitize Campaign": {
+      "main": [
+        [
+          {
+            "node": "Is Campaign Request Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Campaign Request Valid?": {
+      "main": [
+        [
+          {
+            "node": "Call Mailcheck Ops API",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Invalid Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Mailcheck Ops API": {
+      "main": [
+        [
+          {
+            "node": "Score >= 80?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score >= 80?": {
+      "main": [
+        [
+          {
+            "node": "Trigger Outbound Campaign",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert Blocked Campaign",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Outbound Campaign": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Campaign Approved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Blocked Campaign": {
+      "main": [
+        [
+          {
+            "node": "Respond 422 Deliverability Blocked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "tags": [
+    {
+      "name": "deliverability"
+    },
+    {
+      "name": "outreach"
+    },
+    {
+      "name": "mailcheck-ops"
+    }
+  ]
+}

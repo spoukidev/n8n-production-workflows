@@ -1,0 +1,234 @@
+{
+  "name": "Outbound CRM Sync",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "Global Error Handler",
+    "saveManualExecutions": true
+  },
+  "nodes": [
+    {
+      "id": "crm-sched-1",
+      "name": "Every 15 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [200, 260],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "crm-manual-2",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [200, 440],
+      "parameters": {}
+    },
+    {
+      "id": "crm-fetch-3",
+      "name": "Fetch Qualified CRM Contacts",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2.1,
+      "position": [460, 340],
+      "credentials": {
+        "hubspotAppToken": {
+          "name": "HubSpot Production"
+        }
+      },
+      "parameters": {
+        "resource": "contact",
+        "operation": "getAll",
+        "limit": 100
+      }
+    },
+    {
+      "id": "crm-dedupe-4",
+      "name": "Deduplicate & Normalize Records",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 340],
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst seen = new Set();\nconst normalized = [];\nfor (const item of items) {\n  const props = item.json.properties || item.json;\n  const email = String(props.email || '').trim().toLowerCase();\n  if (!email || !email.includes('@') || seen.has(email)) continue;\n  seen.add(email);\n  const firstName = String(props.firstname || props.firstName || '').trim();\n  const lastName = String(props.lastname || props.lastName || '').trim();\n  const company = String(props.company || '').trim();\n  const idempotencyKey = `${email}:${company.toLowerCase()}`;\n  normalized.push({\n    json: {\n      email,\n      firstName,\n      lastName,\n      company,\n      idempotencyKey,\n      syncedAt: new Date().toISOString()\n    }\n  });\n}\nreturn normalized;"
+      }
+    },
+    {
+      "id": "crm-batch-5",
+      "name": "Split In Batches",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [940, 340],
+      "parameters": {
+        "batchSize": 25,
+        "options": {}
+      }
+    },
+    {
+      "id": "crm-upsert-6",
+      "name": "Upsert to Outbound Sequencer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1180, 340],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "httpBearerAuth": {
+          "name": "Outbound Sequencer Bearer"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "={{ `${$env.OUTBOUND_SEQUENCER_URL}/prospects/bulk-upsert` }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.idempotencyKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}"
+      }
+    },
+    {
+      "id": "crm-summary-7",
+      "name": "Summarize Sync Run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1420, 220],
+      "parameters": {
+        "jsCode": "const syncedCount = $('Deduplicate & Normalize Records').all().length;\nreturn [{ json: { syncedCount, completedAt: new Date().toISOString() } }];"
+      }
+    },
+    {
+      "id": "crm-notify-8",
+      "name": "Notify Sync Summary",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [1660, 220],
+      "parameters": {
+        "source": "database",
+        "workflowId": "Reusable Notifier",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "channel": "slack",
+            "severity": "info",
+            "title": "Outbound CRM Sync Completed",
+            "message": "={{ `Synchronized ${$json.syncedCount} unique qualified contacts at ${$json.completedAt}.` }}"
+          }
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every 15 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Fetch Qualified CRM Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Qualified CRM Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Qualified CRM Contacts": {
+      "main": [
+        [
+          {
+            "node": "Deduplicate & Normalize Records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deduplicate & Normalize Records": {
+      "main": [
+        [
+          {
+            "node": "Split In Batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split In Batches": {
+      "main": [
+        [
+          {
+            "node": "Summarize Sync Run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Upsert to Outbound Sequencer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert to Outbound Sequencer": {
+      "main": [
+        [
+          {
+            "node": "Split In Batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize Sync Run": {
+      "main": [
+        [
+          {
+            "node": "Notify Sync Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "tags": [
+    {
+      "name": "crm"
+    },
+    {
+      "name": "scheduled"
+    },
+    {
+      "name": "outreach"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "channel": "both",
+  "severity": "success",
+  "title": "High-Intent Lead Qualified",
+  "message": "Acme Robotics scored 92/100 ICP fit and was synced to HubSpot.",
+  "metadata": {
+    "domain": "acmerobotics.example",
+    "score": 92
+  }
+}

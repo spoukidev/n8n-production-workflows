@@ -1,0 +1,29 @@
+name: Validate n8n Workflows
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate workflow JSON schemas and architecture rules
+        run: npm run validate
+
+      - name: Verify zero leaked credentials or instance metadata
+        run: npm run scrub:check
+
+      - name: Run unit tests for validation and sync scripts
+        run: npm test

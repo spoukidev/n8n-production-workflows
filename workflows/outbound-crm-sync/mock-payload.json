@@ -1,0 +1,16 @@
+{
+  "contacts": [
+    {
+      "email": "marcus.chen@northstarcloud.example",
+      "firstname": "Marcus",
+      "lastname": "Chen",
+      "company": "Northstar Cloud"
+    },
+    {
+      "email": "MARCUS.CHEN@northstarcloud.example",
+      "firstname": "Marcus",
+      "lastname": "Chen",
+      "company": "Northstar Cloud"
+    }
+  ]
+}

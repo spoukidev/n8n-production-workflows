@@ -1,0 +1,8 @@
+{
+  "orderId": "ORD-2026-8841",
+  "customerEmail": "buyer@enterprise.example",
+  "totalAmount": 1249.5,
+  "currency": "USD",
+  "eventType": "order.created",
+  "notes": "Expedited shipping requested for conference booth."
+}

@@ -1,0 +1,7 @@
+{
+  "campaignId": "cmp-q4-enterprise",
+  "sendingDomain": "acmerobotics.example",
+  "dkimSelector": "google",
+  "subject": "Quick question about Acme Robotics workflow ops",
+  "body": "Hi Elena, noticed your engineering team scaled webhook integrations this quarter. Open to a 10-minute walkthrough on reducing failed syncs?"
+}

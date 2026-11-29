@@ -1,0 +1,283 @@
+{
+  "name": "Automated Order Assistant",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "Global Error Handler",
+    "saveManualExecutions": true
+  },
+  "nodes": [
+    {
+      "id": "ord-wh-1",
+      "name": "Order Event Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 320],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "order-assistant",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "ord-val-2",
+      "name": "Validate & Verify Order Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 320],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst input = $input.first()?.json || {};\nconst headers = input.headers || {};\nconst body = input.body ?? input;\nconst secret = $env.ORDER_WEBHOOK_HMAC_SECRET || '';\nconst sig = String(headers['x-order-signature'] || headers['X-Order-Signature'] || '');\nlet signatureValid = true;\nif (secret && sig) {\n  const expected = crypto.createHmac('sha256', secret).update(JSON.stringify(body)).digest('hex');\n  signatureValid = sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));\n}\nconst orderId = String(body.orderId || '').trim();\nconst customerEmail = String(body.customerEmail || '').trim().toLowerCase();\nconst total = Number(body.totalAmount ?? -1);\nconst eventType = String(body.eventType || 'order.created');\nconst errors = [];\nif (!signatureValid) errors.push('Invalid HMAC signature');\nif (!orderId) errors.push('orderId is required');\nif (!customerEmail.includes('@')) errors.push('Valid customerEmail is required');\nif (Number.isNaN(total) || total < 0) errors.push('Valid totalAmount is required');\nconst tier = eventType.includes('refund') || eventType.includes('dispute') ? 'refund' : total >= 500 ? 'vip' : 'standard';\nreturn [{\n  json: {\n    isValid: errors.length === 0,\n    statusCode: !signatureValid ? 401 : 400,\n    errors,\n    order: { orderId, customerEmail, totalAmount: total, currency: body.currency || 'USD', eventType, tier, notes: String(body.notes || '').slice(0, 500) }\n  }\n}];"
+      }
+    },
+    {
+      "id": "ord-if-3",
+      "name": "Is Order Request Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 320],
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "id": "ord-valid",
+              "leftValue": "={{ $json.isValid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ord-resp-err",
+      "name": "Respond 400 Invalid Order",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [920, 520],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, errors: $json.errors }) }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode || 400 }}"
+        }
+      }
+    },
+    {
+      "id": "ord-switch-4",
+      "name": "Route by Order Tier",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [920, 220],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "outputKey": "vip",
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.order.tier }}",
+                    "rightValue": "vip",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "outputKey": "refund",
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.order.tier }}",
+                    "rightValue": "refund",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "outputKey": "standard",
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.order.tier }}",
+                    "rightValue": "standard",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ord-ai-5",
+      "name": "AI Draft Customer Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1180, 220],
+      "credentials": {
+        "openAiApi": {
+          "name": "OpenAI Production"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.OPENAI_MODEL || 'gpt-4o-mini', messages: [{ role: 'system', content: 'Draft a concise, polite order support response tailored to the tier (vip, refund, standard).' }, { role: 'user', content: JSON.stringify($json.order) }] }) }}"
+      }
+    },
+    {
+      "id": "ord-notify-6",
+      "name": "Notify Fulfillment Ops",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [1440, 220],
+      "parameters": {
+        "source": "database",
+        "workflowId": "Reusable Notifier",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "channel": "both",
+            "severity": "={{ $('Validate & Verify Order Payload').item.json.order.tier === 'refund' ? 'warning' : 'info' }}",
+            "title": "={{ `Order ${$('Validate & Verify Order Payload').item.json.order.orderId} (${$('Validate & Verify Order Payload').item.json.order.tier.toUpperCase()})` }}",
+            "message": "={{ `Customer: ${$('Validate & Verify Order Payload').item.json.order.customerEmail} | Amount: ${$('Validate & Verify Order Payload').item.json.order.totalAmount} ${$('Validate & Verify Order Payload').item.json.order.currency}` }}"
+          }
+        }
+      }
+    },
+    {
+      "id": "ord-resp-200",
+      "name": "Respond 200 Processed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1680, 220],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, orderId: $('Validate & Verify Order Payload').item.json.order.orderId, tier: $('Validate & Verify Order Payload').item.json.order.tier, draftReply: $('AI Draft Customer Reply').item.json.choices?.[0]?.message?.content || '' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Order Event Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate & Verify Order Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Verify Order Payload": {
+      "main": [
+        [
+          {
+            "node": "Is Order Request Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Order Request Valid?": {
+      "main": [
+        [
+          {
+            "node": "Route by Order Tier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Invalid Order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Order Tier": {
+      "main": [
+        [
+          {
+            "node": "AI Draft Customer Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "AI Draft Customer Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "AI Draft Customer Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Draft Customer Reply": {
+      "main": [
+        [
+          {
+            "node": "Notify Fulfillment Ops",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Fulfillment Ops": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "tags": [
+    {
+      "name": "ecommerce"
+    },
+    {
+      "name": "ai"
+    },
+    {
+      "name": "webhook"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "execution": {
+    "id": "exec-98412",
+    "url": "https://n8n.example.com/execution/98412",
+    "lastNodeExecuted": "Upsert HubSpot Contact",
+    "error": {
+      "message": "503 Service Unavailable from upstream CRM API",
+      "stack": "Error: 503 Service Unavailable\n    at HttpRequestNode.execute (/app/nodes/HttpRequest.js:412:11)"
+    }
+  },
+  "workflow": {
+    "id": "wf-ai-lead-enrichment",
+    "name": "AI Lead Enrichment & Scoring"
+  }
+}

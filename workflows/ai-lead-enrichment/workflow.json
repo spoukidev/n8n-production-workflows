@@ -1,0 +1,329 @@
+{
+  "name": "AI Lead Enrichment & Scoring",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "Global Error Handler",
+    "saveManualExecutions": true
+  },
+  "nodes": [
+    {
+      "id": "lead-wh-1",
+      "name": "Inbound Lead Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 320],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-enrichment",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "lead-val-2",
+      "name": "Validate & Sanitize Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 320],
+      "parameters": {
+        "jsCode": "const raw = $input.first()?.json?.body ?? $input.first()?.json ?? {};\nconst email = String(raw.email || '').trim().toLowerCase();\nconst domain = String(raw.domain || (email.includes('@') ? email.split('@')[1] : '')).trim().toLowerCase();\nconst firstName = String(raw.firstName || '').trim().slice(0, 80);\nconst lastName = String(raw.lastName || '').trim().slice(0, 80);\nconst company = String(raw.company || '').trim().slice(0, 120);\nconst emailRegex = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;\nconst freeDomains = new Set(['gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com']);\nconst errors = [];\nif (!emailRegex.test(email)) errors.push('Valid email is required');\nif (!domain || domain.length < 3) errors.push('Company domain is required');\nreturn [{\n  json: {\n    isValid: errors.length === 0,\n    errors,\n    lead: {\n      email,\n      domain,\n      firstName,\n      lastName,\n      company,\n      isPersonalEmail: freeDomains.has(domain),\n      source: String(raw.source || 'webform').slice(0, 60)\n    }\n  }\n}];"
+      }
+    },
+    {
+      "id": "lead-if-3",
+      "name": "Is Payload Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 320],
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "id": "valid-check",
+              "leftValue": "={{ $json.isValid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "lead-resp-400",
+      "name": "Respond 400 Invalid Lead",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [920, 500],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'Invalid lead payload', details: $json.errors }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "lead-enrich-4",
+      "name": "Enrich Company Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 220],
+      "continueOnFail": true,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ `https://company.clearbit.com/v2/companies/find?domain=${encodeURIComponent($json.lead.domain)}` }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ `Bearer ${$env.CLEARBIT_API_KEY}` }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 8000
+        }
+      }
+    },
+    {
+      "id": "lead-ai-5",
+      "name": "AI ICP Qualification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1160, 220],
+      "credentials": {
+        "openAiApi": {
+          "name": "OpenAI Production"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.OPENAI_MODEL || 'gpt-4o-mini', response_format: { type: 'json_object' }, messages: [{ role: 'system', content: 'Score B2B SaaS ICP fit from 0 to 100. Return JSON {score:number, tier:string, summary:string}.' }, { role: 'user', content: JSON.stringify({ lead: $('Validate & Sanitize Payload').item.json.lead, enrichment: $json }) }] }) }}"
+      }
+    },
+    {
+      "id": "lead-parse-6",
+      "name": "Parse Score & Tier",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1400, 220],
+      "parameters": {
+        "jsCode": "const lead = $('Validate & Sanitize Payload').item.json.lead;\nconst rawContent = $input.first()?.json?.choices?.[0]?.message?.content || '{}';\nlet parsed = { score: 0, tier: 'low', summary: 'Fallback scoring' };\ntry {\n  parsed = JSON.parse(rawContent);\n} catch {\n  parsed = { score: lead.isPersonalEmail ? 25 : 60, tier: 'standard', summary: 'JSON parse fallback' };\n}\nconst score = Math.max(0, Math.min(100, Number(parsed.score) || 0));\nreturn [{\n  json: {\n    ...lead,\n    score,\n    tier: score >= 75 ? 'high' : score >= 45 ? 'medium' : 'low',\n    summary: String(parsed.summary || '').slice(0, 300)\n  }\n}];"
+      }
+    },
+    {
+      "id": "lead-crm-7",
+      "name": "Upsert HubSpot Contact",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2.1,
+      "position": [1640, 220],
+      "credentials": {
+        "hubspotAppToken": {
+          "name": "HubSpot Production"
+        }
+      },
+      "parameters": {
+        "resource": "contact",
+        "operation": "upsert",
+        "email": "={{ $json.email }}",
+        "additionalFields": {
+          "firstName": "={{ $json.firstName }}",
+          "lastName": "={{ $json.lastName }}",
+          "companyName": "={{ $json.company }}"
+        }
+      }
+    },
+    {
+      "id": "lead-if-8",
+      "name": "Is High-Intent Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1880, 220],
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "id": "high-intent",
+              "leftValue": "={{ $('Parse Score & Tier').item.json.score }}",
+              "rightValue": 75,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "lead-notify-9",
+      "name": "Notify via Reusable Notifier",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [2120, 140],
+      "parameters": {
+        "source": "database",
+        "workflowId": "Reusable Notifier",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "channel": "slack",
+            "severity": "success",
+            "title": "={{ `High-Intent Lead (${$('Parse Score & Tier').item.json.score}/100): ${$('Parse Score & Tier').item.json.company || $('Parse Score & Tier').item.json.domain}` }}",
+            "message": "={{ `${$('Parse Score & Tier').item.json.email} — ${$('Parse Score & Tier').item.json.summary}` }}"
+          }
+        }
+      }
+    },
+    {
+      "id": "lead-resp-200",
+      "name": "Respond 200 Enriched",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2360, 220],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, email: $('Parse Score & Tier').item.json.email, score: $('Parse Score & Tier').item.json.score, tier: $('Parse Score & Tier').item.json.tier }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Inbound Lead Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate & Sanitize Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Sanitize Payload": {
+      "main": [
+        [
+          {
+            "node": "Is Payload Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Payload Valid?": {
+      "main": [
+        [
+          {
+            "node": "Enrich Company Data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Invalid Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich Company Data": {
+      "main": [
+        [
+          {
+            "node": "AI ICP Qualification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI ICP Qualification": {
+      "main": [
+        [
+          {
+            "node": "Parse Score & Tier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Score & Tier": {
+      "main": [
+        [
+          {
+            "node": "Upsert HubSpot Contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert HubSpot Contact": {
+      "main": [
+        [
+          {
+            "node": "Is High-Intent Lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is High-Intent Lead?": {
+      "main": [
+        [
+          {
+            "node": "Notify via Reusable Notifier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 200 Enriched",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify via Reusable Notifier": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Enriched",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "tags": [
+    {
+      "name": "ai"
+    },
+    {
+      "name": "crm"
+    },
+    {
+      "name": "webhook"
+    }
+  ]
+}

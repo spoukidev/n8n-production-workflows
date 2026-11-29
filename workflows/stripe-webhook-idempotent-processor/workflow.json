@@ -1,0 +1,360 @@
+{
+  "name": "Stripe Webhook Idempotent Processor",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "Global Error Handler",
+    "saveManualExecutions": true
+  },
+  "nodes": [
+    {
+      "id": "str-wh-1",
+      "name": "Stripe Events Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 320],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "stripe-events",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "str-val-2",
+      "name": "Validate Signature & Event Schema",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 320],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst input = $input.first()?.json || {};\nconst headers = input.headers || {};\nconst rawBody = typeof input.rawBody === 'string' ? input.rawBody : JSON.stringify(input.body ?? input);\nconst body = input.body ?? input;\nconst secret = $env.STRIPE_WEBHOOK_SECRET || '';\nconst sigHeader = String(headers['stripe-signature'] || headers['Stripe-Signature'] || '');\nlet sigValid = true;\nif (secret) {\n  if (!sigHeader) sigValid = false;\n  else {\n    const parts = Object.fromEntries(sigHeader.split(',').map(p => p.split('=')));\n    const expected = crypto.createHmac('sha256', secret).update(`${parts.t}.${rawBody}`).digest('hex');\n    const v1 = String(parts.v1 || '');\n    sigValid = v1.length === expected.length && crypto.timingSafeEqual(Buffer.from(v1), Buffer.from(expected));\n  }\n}\nconst eventId = String(body.id || '').trim();\nconst eventType = String(body.type || '').trim();\nconst dataObject = body.data?.object || {};\nconst errors = [];\nif (!sigValid) errors.push('Invalid Stripe-Signature');\nif (!eventId.startsWith('evt_')) errors.push('Valid Stripe event id is required');\nif (!eventType) errors.push('Stripe event type is required');\nreturn [{\n  json: {\n    isValid: errors.length === 0,\n    statusCode: !sigValid ? 401 : 400,\n    errors,\n    eventId,\n    eventType,\n    customerId: String(dataObject.customer || ''),\n    customerEmail: String(dataObject.customer_email || dataObject.receipt_email || ''),\n    subscriptionId: String(dataObject.subscription || dataObject.id || '')\n  }\n}];"
+      }
+    },
+    {
+      "id": "str-if-3",
+      "name": "Is Stripe Event Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 320],
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "id": "stripe-valid",
+              "leftValue": "={{ $json.isValid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "str-resp-400",
+      "name": "Respond 400 Invalid Stripe Event",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [920, 520],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, errors: $json.errors }) }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode || 400 }}"
+        }
+      }
+    },
+    {
+      "id": "str-dedupe-4",
+      "name": "Idempotency Dedupe Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 220],
+      "parameters": {
+        "jsCode": "const staticData = $getWorkflowStaticData('global');\nstaticData.processedEvents = staticData.processedEvents || {};\nconst item = $input.first().json;\nconst alreadyProcessed = Boolean(staticData.processedEvents[item.eventId]);\nif (!alreadyProcessed) {\n  staticData.processedEvents[item.eventId] = Date.now();\n  const keys = Object.keys(staticData.processedEvents);\n  if (keys.length > 500) {\n    keys.slice(0, keys.length - 500).forEach(k => delete staticData.processedEvents[k]);\n  }\n}\nreturn [{ json: { ...item, alreadyProcessed } }];"
+      }
+    },
+    {
+      "id": "str-if-dup",
+      "name": "Is New Event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1140, 220],
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "id": "not-dup",
+              "leftValue": "={{ $json.alreadyProcessed }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "false"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "str-resp-dup",
+      "name": "Respond 200 Duplicate Ignored",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1380, 400],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, deduplicated: true, eventId: $json.eventId }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "str-switch-5",
+      "name": "Route Stripe Event Type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [1380, 180],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "outputKey": "checkout.session.completed",
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.eventType }}",
+                    "rightValue": "checkout.session.completed",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "outputKey": "invoice.payment_failed",
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.eventType }}",
+                    "rightValue": "invoice.payment_failed",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "outputKey": "customer.subscription.deleted",
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.eventType }}",
+                    "rightValue": "customer.subscription.deleted",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "str-prov-6",
+      "name": "Provision or Revoke Access",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1640, 180],
+      "credentials": {
+        "httpBearerAuth": {
+          "name": "App Provisioning Bearer"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.APP_PROVISIONING_URL }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpBearerAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ eventId: $json.eventId, action: $json.eventType === 'checkout.session.completed' ? 'grant' : $json.eventType === 'customer.subscription.deleted' ? 'revoke' : 'dunning', customerId: $json.customerId, customerEmail: $json.customerEmail }) }}"
+      }
+    },
+    {
+      "id": "str-notify-7",
+      "name": "Notify Billing Event",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [1880, 180],
+      "parameters": {
+        "source": "database",
+        "workflowId": "Reusable Notifier",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "channel": "slack",
+            "severity": "={{ $('Idempotency Dedupe Check').item.json.eventType === 'invoice.payment_failed' ? 'warning' : 'success' }}",
+            "title": "={{ `Stripe Event: ${$('Idempotency Dedupe Check').item.json.eventType}` }}",
+            "message": "={{ `Customer ${$('Idempotency Dedupe Check').item.json.customerId} (${$('Idempotency Dedupe Check').item.json.customerEmail || 'no-email'}) processed.` }}"
+          }
+        }
+      }
+    },
+    {
+      "id": "str-resp-200",
+      "name": "Respond 200 Handled",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2120, 180],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, eventId: $('Idempotency Dedupe Check').item.json.eventId, eventType: $('Idempotency Dedupe Check').item.json.eventType }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Stripe Events Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Signature & Event Schema",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Signature & Event Schema": {
+      "main": [
+        [
+          {
+            "node": "Is Stripe Event Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Stripe Event Valid?": {
+      "main": [
+        [
+          {
+            "node": "Idempotency Dedupe Check",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Invalid Stripe Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Idempotency Dedupe Check": {
+      "main": [
+        [
+          {
+            "node": "Is New Event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is New Event?": {
+      "main": [
+        [
+          {
+            "node": "Route Stripe Event Type",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 200 Duplicate Ignored",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Stripe Event Type": {
+      "main": [
+        [
+          {
+            "node": "Provision or Revoke Access",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Provision or Revoke Access",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Provision or Revoke Access",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Provision or Revoke Access": {
+      "main": [
+        [
+          {
+            "node": "Notify Billing Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Billing Event": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Handled",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "tags": [
+    {
+      "name": "stripe"
+    },
+    {
+      "name": "billing"
+    },
+    {
+      "name": "idempotency"
+    }
+  ]
+}

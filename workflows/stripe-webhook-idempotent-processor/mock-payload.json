@@ -1,0 +1,16 @@
+{
+  "id": "evt_1Q9x2L2eZvKYlo2C98765432",
+  "object": "event",
+  "api_version": "2024-06-20",
+  "type": "checkout.session.completed",
+  "data": {
+    "object": {
+      "id": "cs_test_a1b2c3d4",
+      "customer": "cus_R9x2L2eZvKYlo2",
+      "customer_email": "billing@acmerobotics.example",
+      "payment_status": "paid",
+      "amount_total": 19900,
+      "currency": "usd"
+    }
+  }
+}
