@@ -47,7 +47,6 @@ export function findLeakedSecrets(workflow) {
   }
 
   for (const { path: fieldPath, value } of collectStrings(workflow)) {
-    if (value.includes('$env.')) continue;
     for (const pattern of SECRET_PATTERNS) {
       if (pattern.regex.test(value)) {
         issues.push(`Potential ${pattern.name} detected at "${fieldPath}"`);

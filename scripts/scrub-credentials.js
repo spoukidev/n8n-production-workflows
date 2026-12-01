@@ -7,7 +7,6 @@ const LITERAL_WEBHOOK_REGEX = /https:\/\/(?:hooks\.slack\.com\/services\/[A-Za-z
 
 function sanitizeStrings(value) {
   if (typeof value === 'string') {
-    if (value.includes('$env.')) return value;
     let next = value.replace(LITERAL_SECRET_REGEX, '={{$env.REPLACE_ME_SECRET}}');
     next = next.replace(LITERAL_WEBHOOK_REGEX, '={{$env.REPLACE_ME_WEBHOOK_URL}}');
     next = next.replace(/Bearer\s+(?!\[REDACTED\])(?!\\s\+)[A-Za-z0-9._-]{16,}/g, 'Bearer ={{$env.REPLACE_ME_TOKEN}}');

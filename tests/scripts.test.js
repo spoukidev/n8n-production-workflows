@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validateRepository, validateWorkflowObject } from '../scripts/validate-workflows.js';
+import { findLeakedSecrets, validateRepository, validateWorkflowObject } from '../scripts/validate-workflows.js';
 import { scrubWorkflowObject } from '../scripts/scrub-credentials.js';
 import { buildApiUrl, computeDiff, resolveWorkflowReferences } from '../scripts/sync-to-n8n.js';
 
@@ -140,4 +140,35 @@ test('sync-to-n8n helpers build URLs, resolve sub-workflow names, and compute di
   assert.deepEqual(diff.create, ['A']);
   assert.equal(diff.update[0].name, 'B');
   assert.deepEqual(diff.remoteOnly, ['Legacy']);
+});
+
+test('an $env reference in a string does not hide a hardcoded secret next to it', () => {
+  const stripeKey = ['sk', 'live', 'abcdefghijklmnop1234'].join('_');
+  const workflow = {
+    name: 'Mixed Env And Secret',
+    nodes: [
+      {
+        id: 'n1',
+        name: 'Code',
+        type: 'n8n-nodes-base.code',
+        typeVersion: 2,
+        position: [0, 0],
+        parameters: {
+          jsCode: `const url = $env.API_URL;\nconst key = '${stripeKey}';`,
+          safeHeader: '={{ "Bearer " + $env.API_TOKEN }}'
+        }
+      }
+    ],
+    connections: {}
+  };
+
+  const issues = findLeakedSecrets(workflow);
+  assert.ok(issues.some((e) => e.includes('Stripe secret key') && e.includes('jsCode')));
+  assert.ok(!issues.some((e) => e.includes('safeHeader')));
+
+  const scrubbed = scrubWorkflowObject(workflow);
+  assert.ok(!scrubbed.nodes[0].parameters.jsCode.includes(stripeKey));
+  assert.ok(scrubbed.nodes[0].parameters.jsCode.includes('$env.API_URL'));
+  assert.equal(scrubbed.nodes[0].parameters.safeHeader, workflow.nodes[0].parameters.safeHeader);
+  assert.deepEqual(findLeakedSecrets(scrubbed), []);
 });
