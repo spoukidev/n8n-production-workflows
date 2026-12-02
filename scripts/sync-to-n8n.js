@@ -91,6 +91,25 @@ async function apiRequest(baseUrl, apiKey, endpoint, options = {}) {
   return res.json();
 }
 
+export const MAX_LIST_PAGES = 1000;
+
+// n8n's public API caps `limit` at 250 and returns `nextCursor` for further pages.
+export async function fetchAllWorkflows(fetchPage, { pageSize = 250, maxPages = MAX_LIST_PAGES } = {}) {
+  const all = [];
+  const seen = new Set();
+  let cursor = null;
+  for (let page = 0; page < maxPages; page += 1) {
+    const params = new URLSearchParams({ limit: String(pageSize) });
+    if (cursor) params.set('cursor', cursor);
+    const res = await fetchPage(`workflows?${params.toString()}`);
+    all.push(...(res?.data || []));
+    cursor = res?.nextCursor || null;
+    if (!cursor || seen.has(cursor)) return all;
+    seen.add(cursor);
+  }
+  throw new Error(`Workflow listing exceeded ${maxPages} pages; aborting.`);
+}
+
 function printHelp() {
   console.log(`Usage: node scripts/sync-to-n8n.js <command> [options]
 
@@ -128,8 +147,7 @@ async function main() {
   const pathIdx = args.indexOf('--path');
   const specificPath = pathIdx >= 0 ? args[pathIdx + 1] : null;
 
-  const remoteList = await apiRequest(baseUrl, apiKey, 'workflows?limit=250');
-  const remoteWorkflows = remoteList.data || [];
+  const remoteWorkflows = await fetchAllWorkflows((endpoint) => apiRequest(baseUrl, apiKey, endpoint));
 
   if (command === 'list') {
     for (const wf of remoteWorkflows) {

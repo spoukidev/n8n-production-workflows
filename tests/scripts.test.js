@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findLeakedSecrets, validateRepository, validateWorkflowObject } from '../scripts/validate-workflows.js';
 import { scrubWorkflowObject } from '../scripts/scrub-credentials.js';
-import { buildApiUrl, computeDiff, resolveWorkflowReferences } from '../scripts/sync-to-n8n.js';
+import { buildApiUrl, computeDiff, fetchAllWorkflows, resolveWorkflowReferences } from '../scripts/sync-to-n8n.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -171,4 +171,28 @@ test('an $env reference in a string does not hide a hardcoded secret next to it'
   assert.ok(scrubbed.nodes[0].parameters.jsCode.includes('$env.API_URL'));
   assert.equal(scrubbed.nodes[0].parameters.safeHeader, workflow.nodes[0].parameters.safeHeader);
   assert.deepEqual(findLeakedSecrets(scrubbed), []);
+});
+
+test('fetchAllWorkflows follows nextCursor across pages', async () => {
+  const requested = [];
+  const pages = {
+    'workflows?limit=2': { data: [{ id: '1' }, { id: '2' }], nextCursor: 'c1' },
+    'workflows?limit=2&cursor=c1': { data: [{ id: '3' }], nextCursor: null }
+  };
+  const all = await fetchAllWorkflows(async (endpoint) => {
+    requested.push(endpoint);
+    return pages[endpoint];
+  }, { pageSize: 2 });
+  assert.deepEqual(all.map((w) => w.id), ['1', '2', '3']);
+  assert.deepEqual(requested, Object.keys(pages));
+});
+
+test('fetchAllWorkflows stops on a repeated cursor', async () => {
+  let calls = 0;
+  const all = await fetchAllWorkflows(async () => {
+    calls += 1;
+    return { data: [{ id: String(calls) }], nextCursor: 'same' };
+  });
+  assert.equal(calls, 2);
+  assert.equal(all.length, 2);
 });
